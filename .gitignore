@@ -1,0 +1,61 @@
+﻿# Python & Virtual Environments
+venv*/
+.venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# AI Model Weights & Media
+*.pt
+*.onnx
+*.bin
+*.xml
+yolov8*_openvino_model/
+vision/benchmark_ai/*_openvino_model/
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.zip
+
+# Node.js & Frontend Build
+node_modules/
+npm-debug.log*
+dist/
+dashboard/dist/
+build/
+.vite/
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
+bridge/.env
+!.env.example
+
+# OS, Editor & Logs
+struktur.txt
+struktur1.txt
+struktur_proyek.md
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Project Generated Artifacts (jangan commit data hasil runtime)
+outputs/
+runs/
+bridge/data_log.json*
+bridge/*.bak
+session-*.md
+
+# Folder kerja / model pretrained yang tidak ikut repositori
+vision/yolov8*.pt
+vision/benchmark_ai/yolov8*.pt
+vision/benchmark_ai/laptop gaming tes intel/
+
+# PENGECUALIAN: file model & dataset inti tetap di-track Git
+!vision/benchmark_ai/best.pt
+!vision/benchmark_ai/best.onnx

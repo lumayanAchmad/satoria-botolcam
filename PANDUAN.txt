@@ -1,0 +1,6 @@
+PANDUAN
+
+scrcpy --video-source=camera --camera-id=0 --camera-size=1280x720 --camera-fps=30 --no-control --no-audio --window-title="BotolCam"
+
+cd "D:\Kerja\Proyek Botol\vision\benchmark_ai"
+& "D:\Kerja\Proyek Botol\venv_ai\Scripts\python.exe" live_scrcpy.py --no-mqtt --line-x 480

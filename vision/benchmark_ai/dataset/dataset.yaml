@@ -1,0 +1,5 @@
+path: D:/Kerja/Proyek Botol/vision/benchmark_ai/dataset
+train: images/train
+val: images/val
+names:
+  0: bottle
