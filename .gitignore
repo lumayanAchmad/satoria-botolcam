@@ -59,3 +59,10 @@ vision/benchmark_ai/laptop gaming tes intel/
 # PENGECUALIAN: file model & dataset inti tetap di-track Git
 !vision/benchmark_ai/best.pt
 !vision/benchmark_ai/best.onnx
+
+# Tambahan Runtime & Model Produksi Terbaru
+ov_cache/
+notgood_snapshots/
+bridge/data_log*.json
+!vision/best2_openvino_model/
+!vision/best2_openvino_model/**

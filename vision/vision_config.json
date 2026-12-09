@@ -1,0 +1,8 @@
+{
+  "mqtt_broker": "192.168.232.196",
+  "mqtt_port": 1883,
+  "mqtt_topic": "vision/botol/count",
+  "line": "0.6,0,0.6,1",
+  "direction": "out",
+  "verdict_delay": 3
+}

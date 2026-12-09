@@ -51,7 +51,17 @@ IGNORED_RIGHT_MARGIN = 125
 HANDOFF_LOOKBACK = 5
 HANDOFF_VERT_TOL = 60
 
-# Filter ROI & geometri: buang panel kontrol bawah dan box palsu/terlalu besar.
+# One-Way Conveyor Lock: deteksi ID yang "dicuri" botol baru di belakang.
+ONE_WAY_BACK_JUMP_PX = 60      # centroid_x turun > 60 px dari max_x (hanya lompatan nyata)
+ONE_WAY_LEFT_OF_LINE_PX = 25   # atau centroid_x < line_x - 25 (dekat garis)
+
+# One-Way Conveyor Lock: setiap track menyimpan max_x (centroid_x paling kanan).
+# Jika track_id sudah counted (hijau) dan mengalami:
+#   - centroid_x < max_x - 35 (mundur 35px dari posisi kanan terluas), atau
+#   - centroid_x < line_x - 20 (terkunci kiri dari garis)
+# ...status hitung dilepas (kembali merah) dan bisa dihitung ulang saat melintasi line_x.
+# Syarat "botol lama sudah lewat line_x + 30 px" Dihapus: estafet ID di konveyor
+# cepat sekarang langsung terdeteksi tanpa guard additional.
 ROI_MAX_CENTROID_Y = 255
 MAX_BOX_W = 175
 MAX_BOX_H = 275
@@ -171,36 +181,133 @@ def get_cpu_name():
     return platform.processor() or platform.machine() or "CPU"
 
 
-def load_model(backend):
+def resolve_model_path(raw):
+    """Ubah argumen --model menjadi Path absolut.
+
+    Path relatif dicari dari current working directory lebih dulu, lalu dari
+    folder skrip ini (BASE), agar aman dijalankan dari root repo maupun
+    langsung dari folder benchmark_ai.
+    """
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        return p
+    cwd_path = Path.cwd() / p
+    if cwd_path.exists():
+        return cwd_path.resolve()
+    return (BASE / p).resolve()
+
+
+def detect_backend_from_path(path):
+    """Deteksi backend dari file/folder model.
+
+    .pt -> pytorch, .onnx -> onnx, folder/file OpenVINO (.xml/.bin atau nama
+    mengandung 'openvino') -> openvino. Selain itu None.
+    """
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix == ".pt":
+        return "pytorch"
+    if suffix == ".onnx":
+        return "onnx"
+    if suffix in (".xml", ".bin"):
+        return "openvino"
+    name = p.name.lower()
+    if p.is_dir():
+        if "openvino" in name or any(p.glob("*.xml")):
+            return "openvino"
+    elif "openvino" in name:
+        return "openvino"
+    return None
+
+
+def read_model_metadata(model_path):
+    """Baca ``task`` dan ``imgsz`` dari ``metadata.yaml`` folder model.
+
+    Hanya berlaku untuk model berbentuk folder (OpenVINO). Folder tanpa
+    metadata dianggap model deteksi (``task="detect"``). Untuk model file
+    (``.pt`` / ``.onnx``) kembalikan ``None`` agar Ultralytics mendeteksi
+    sendiri jenis task-nya.
+    """
+    p = Path(model_path)
+    meta = {"task": None, "imgsz": None}
+    if not p.is_dir():
+        return meta
+
+    meta["task"] = "detect"
+    meta_path = p / "metadata.yaml"
+    if not meta_path.is_file():
+        return meta
+
+    try:
+        import yaml
+        data = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
+    except Exception as exc:
+        print(f"[!] Gagal membaca {meta_path}: {exc}")
+        return meta
+
+    task = data.get("task")
+    if task:
+        meta["task"] = str(task)
+
+    imgsz = data.get("imgsz")
+    if isinstance(imgsz, (list, tuple)) and imgsz:
+        imgsz = imgsz[0]
+    try:
+        if imgsz is not None:
+            meta["imgsz"] = int(imgsz)
+    except (TypeError, ValueError):
+        pass
+
+    return meta
+
+
+def load_model(backend, model_arg=None):
+    if model_arg:
+        model_path = resolve_model_path(model_arg)
+        if not model_path.exists():
+            print(f"[!] Model tidak ditemukan: {model_path}")
+            return None, None, None, None, None, None
+        device = None if backend == "openvino" else "cpu"
+        meta = read_model_metadata(model_path)
+        return (str(model_path), device, f"CPU - {get_cpu_name()}",
+                model_path.name, meta["task"], meta["imgsz"])
     if backend == "pytorch":
         if not MODEL_PYTORCH.is_file():
             print(f"[!] Model PyTorch tidak ditemukan: {MODEL_PYTORCH}")
-            return None, None, None, None
-        return str(MODEL_PYTORCH), "cpu", f"CPU - {get_cpu_name()}", MODEL_PYTORCH.name
+            return None, None, None, None, None, None
+        return (str(MODEL_PYTORCH), "cpu", f"CPU - {get_cpu_name()}",
+                MODEL_PYTORCH.name, None, None)
     elif backend == "onnx":
         if not MODEL_ONNX.is_file():
             print(f"[!] Model ONNX tidak ditemukan: {MODEL_ONNX}")
             print("[!] Pastikan file best.onnx ada di folder yang sama dengan skrip ini.")
-            return None, None, None, None
-        return str(MODEL_ONNX), "cpu", f"CPU - {get_cpu_name()}", MODEL_ONNX.name
+            return None, None, None, None, None, None
+        return (str(MODEL_ONNX), "cpu", f"CPU - {get_cpu_name()}",
+                MODEL_ONNX.name, None, None)
     else:
         if not MODEL_OPENVINO.is_dir():
             print(f"[!] Model OpenVINO tidak ditemukan: {MODEL_OPENVINO}")
             print("[!] Folder 'best_openvino_model' belum ada. Jalankan perintah "
                   "berikut di folder ini:")
             print("    yolo export model=best.pt format=openvino imgsz=640 half=True")
-            return None, None, None, None
-        return str(MODEL_OPENVINO), None, f"CPU - {get_cpu_name()}", MODEL_OPENVINO.name
+            return None, None, None, None, None, None
+        meta = read_model_metadata(MODEL_OPENVINO)
+        return (str(MODEL_OPENVINO), None, f"CPU - {get_cpu_name()}",
+                MODEL_OPENVINO.name, meta["task"], meta["imgsz"])
 
 
-def warmup_model(model_path, imgsz, conf, device=None, iterations=3):
+def warmup_model(model_path, imgsz, conf, device=None, task=None, iterations=3):
     """Warm-up 3x dummy via model.track(persist=False), lalu kembalikan model.
 
     Model dimuat SEKALI di sini agar loop utama tidak membuat YOLO baru tiap
-    frame (sumber utama penurunan FPS pada versi sebelumnya).
+    frame (sumber utama penurunan FPS pada versi sebelumnya). ``task`` diambil
+    dari metadata model OpenVINO agar model segmentasi tidak salah dimuat.
     """
     dummy = np.zeros((PROC_HEIGHT, PROC_WIDTH, 3), dtype=np.uint8)
-    model = YOLO(model_path, task="detect")
+    yolo_kwargs = {}
+    if task:
+        yolo_kwargs["task"] = task
+    model = YOLO(model_path, **yolo_kwargs)
     warmup_kwargs = dict(
         tracker=str(TRACKER_PATH),
         persist=False,
@@ -219,27 +326,54 @@ def warmup_model(model_path, imgsz, conf, device=None, iterations=3):
 
 
 # ===================== LOGIKA COUNTING & ANTI-RESET ID =====================
-def check_anti_id_stealing(track_id, centroid_x, prev_centroid_x,
-                           counted_ids, line_x):
-    """Reset status hitung bila track melompat mundur relatif terhadap prev_x.
 
-    Konveyor satu arah (kiri -> kanan): ID yang sudah dihitung lalu muncul
-    kembali di kiri garis (atau melompat mundur jauh) menandakan ID berpindah
-    ke botol baru di belakang, sehingga ID tsb harus dihitung ulang saat
-    melintasi garis.
+# History pencatatan per track_id (dimensi 1: centroid_x). digunakan untuk
+# mencegah reset berlebihan dan membersihkan riwayat saat ID dilepasan.
+track_history: dict[int, list[float]] = {}
+
+def check_anti_id_stealing(track_id, centroid_x, prev_centroid_x,
+                           max_centroid_x, counted_ids, line_x):
+    """One-Way Conveyor Lock: lepaskan ID yang dicuri botol baru di belakang.
+
+    HANYA mereset status ``counted`` jika terjadi **lompatan mundur nyata
+    yang signifikan**: ``centroid_x < max_x - 60`` **MAKA** ``centroid_x <
+    line_x - 25``. Kondisi AND ini mencegah reset pada pergeseran kecil atau
+    saat objek terus bergerak maju dengan noise sedikit.
+
+    Setiap kali status dihapus (kembali ke belum dihitung / merah), riwayat
+    posisi lengkap dibersihkan dan ``max_centroid_x`` direset sehingga botol
+    baru harus melintasi ``line_x = 480`` dari kiri ke kanan dengan sendirinya.
     """
-    prev_x = prev_centroid_x.get(track_id)
-    if prev_x is None or track_id not in counted_ids:
+    if track_id not in counted_ids:
         return False
 
-    jumped_back_near_line = (prev_x >= line_x - 10
-                             and centroid_x < line_x - 25)
-    jumped_back_far = centroid_x < prev_x - 35
-    if jumped_back_near_line or jumped_back_far:
+    max_x = max_centroid_x.get(track_id)
+    if max_x is None:
+        max_x = prev_centroid_x.get(track_id)
+    if max_x is None:
+        return False
+
+    # Lompatan mundur signifikan harus MEMENUHI KETUAU keduanya:
+    # 1) centroid_x turun setidaknya 60 px dari max_x pernah tercapai, AND
+    # 2) centroid_x berada di kiri garis minimal 25 px (dekat line_x).
+    #    Gunakan AND (bukan OR) sehingga pergerakan maju murni tidak memicu reset.
+    backward_jump_significant = (centroid_x < max_x - ONE_WAY_BACK_JUMP_PX
+                                  and centroid_x < line_x - ONE_WAY_LEFT_OF_LINE_PX)
+
+    if backward_jump_significant:
+        # Bersihkan riwayat posisi lama sepenuhnya
+        if track_id in track_history:
+            track_history[track_id].clear()
+        else:
+            track_history[track_id] = []
+
         counted_ids.discard(track_id)
-        print(f"[ID-RESET] Track ID {track_id} melompat mundur "
-              f"({prev_x:.1f} -> {centroid_x:.1f}) -> reset status hitung")
-        # Agar botol baru ini dihitung saat melintasi line_x berikutnya
+        print(f"[ID-RESET] Track ID {track_id} menunjukkan lompat mundur nyata "
+              f"(max_x={max_x:.1f} -> cx={centroid_x:.1f}) -> reset status hitung")
+        # Reset riwayat dan max_centroid_x sehingga botol baru mulai dari nol
+        track_history[track_id] = [centroid_x]
+        max_centroid_x[track_id] = centroid_x
+        # previous centroid juga di-reset agar frame berikutnya bisa mulai baseline
         prev_centroid_x[track_id] = centroid_x
         return True
     return False
@@ -384,13 +518,21 @@ def parse_args(argv=None):
                              "--video outputs/live_xxx/raw_640x360.mp4")
     parser.add_argument("--window-title", default=WINDOW_TITLE_DEFAULT,
                         help=f"Judul jendela sumber (default: '{WINDOW_TITLE_DEFAULT}').")
-    parser.add_argument("--backend", choices=BACKEND_CHOICES, default=BACKEND_DEFAULT,
+    parser.add_argument("--backend", choices=BACKEND_CHOICES, default=None,
                         help="Backend: openvino (default, best_openvino_model), "
-                             "pytorch (FP32 best.pt), atau onnx (best.onnx).")
+                             "pytorch (FP32 best.pt), atau onnx (best.onnx). "
+                             "Jika --model diisi, backend dideteksi otomatis.")
+    parser.add_argument("--model", default=None,
+                        help="Path model kustom (.onnx / .pt / folder OpenVINO). "
+                             "Contoh: --model best1_model/best1_openvino_model. "
+                             "Backend dideteksi otomatis dari ekstensi/folder "
+                             "kecuali --backend diberikan eksplisit.")
     parser.add_argument("--line-x", type=int, default=LINE_X_DEFAULT,
                         help=f"Posisi garis hitung 1..639 (default: {LINE_X_DEFAULT})")
-    parser.add_argument("--imgsz", type=int, default=IMGSZ_DEFAULT,
-                        help=f"Ukuran inferensi (default: {IMGSZ_DEFAULT}).")
+    parser.add_argument("--imgsz", type=int, default=None,
+                        help=f"Ukuran inferensi (default: {IMGSZ_DEFAULT}, "
+                             "atau imgsz dari metadata.yaml model OpenVINO "
+                             "bila tersedia).")
     parser.add_argument("--conf", type=float, default=CONF_THRESHOLD_DEFAULT,
                         help=f"Ambang confidence (default: {CONF_THRESHOLD_DEFAULT}).")
     parser.add_argument("--no-mqtt", action="store_true",
@@ -404,9 +546,21 @@ def parse_args(argv=None):
 def main(args):
     window_title = args.window_title
     line_x = max(1, min(int(args.line_x), PROC_WIDTH - 1))
-    imgsz = int(args.imgsz)
     conf = float(args.conf)
-    backend = args.backend
+    model_arg = args.model
+    if model_arg:
+        resolved_model_path = resolve_model_path(model_arg)
+        detected_backend = detect_backend_from_path(resolved_model_path)
+        if args.backend:
+            backend = args.backend
+        elif detected_backend:
+            backend = detected_backend
+        else:
+            print(f"[!] Tidak bisa mendeteksi backend dari path model: {model_arg}")
+            print("    Gunakan --backend pytorch|onnx|openvino secara eksplisit.")
+            return 1
+    else:
+        backend = args.backend or BACKEND_DEFAULT
     use_video = args.video is not None
 
     frame_idx = 0
@@ -460,10 +614,23 @@ def main(args):
     if not TRACKER_PATH.is_file():
         print(f"[!] Tracker tidak ditemukan: {TRACKER_PATH}")
         return 1
-    model_path, model_device, hw_name, model_name = load_model(backend)
+    model_path, model_device, hw_name, model_name, model_task, meta_imgsz = load_model(
+        backend, model_arg
+    )
     if model_path is None:
         return 1
-    model = warmup_model(model_path, imgsz, conf, device=model_device)
+    # --imgsz eksplisit menang; jika tidak, ikuti metadata OpenVINO lalu default.
+    if args.imgsz is not None:
+        imgsz = int(args.imgsz)
+    elif meta_imgsz is not None:
+        imgsz = meta_imgsz
+        print(f"[INIT] imgsz otomatis dari metadata.yaml: {imgsz}")
+    else:
+        imgsz = IMGSZ_DEFAULT
+    if model_task:
+        print(f"[INIT] Task model dari metadata: {model_task}")
+    model = warmup_model(model_path, imgsz, conf, device=model_device,
+                         task=model_task)
 
     print(f"[LIVE] Tracker: {TRACKER_PATH.name} (persist=True)")
 
@@ -474,6 +641,8 @@ def main(args):
     counted_ids = set()
     ignored_after_line = set()
     prev_centroid_x = {}
+    max_centroid_x = {}
+    track_history = {}
     all_track_ids = set()
     uncounted_last_pos = {}
     fps_rolling = 0.0
@@ -613,10 +782,10 @@ def main(args):
 
                     all_track_ids.add(track_id)
 
-                    # Anti-ID-Stealing (lompatan mundur relatif)
+                    # Anti-ID-Stealing (One-Way Conveyor Lock)
                     check_anti_id_stealing(
                         track_id, centroid_x, prev_centroid_x,
-                        counted_ids, line_x,
+                        max_centroid_x, counted_ids, line_x,
                     )
 
                     is_new = track_id not in prev_centroid_x
@@ -685,6 +854,10 @@ def main(args):
 
                     # Update state
                     prev_centroid_x[track_id] = centroid_x
+                    # One-Way Conveyor Lock: simpan posisi paling kanan.
+                    max_centroid_x[track_id] = max(
+                        max_centroid_x.get(track_id, centroid_x), centroid_x
+                    )
                     if track_id not in counted_ids and track_id not in ignored_after_line:
                         uncounted_last_pos[track_id] = (centroid_x, centroid_y, frame_idx)
                     else:
@@ -816,6 +989,9 @@ def main(args):
         f"Hardware         : {hw_name}",
         f"Backend          : {backend}",
         f"Model            : {model_name}",
+        f"Path model       : {model_path}",
+        f"Sumber model     : {'--model (kustom)' if model_arg else 'default skrip'}",
+        f"Task model       : {model_task or 'auto'}",
         f"Device           : {model_device}",
         f"Input            : {'Video - ' + args.video if use_video else 'Window - ' + window_title}",
         f"Window title     : {window_title}",

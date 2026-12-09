@@ -46,6 +46,22 @@ ID stealing terjadi saat track baru "mencuri" identitas track lain yang masih ak
 - `IGNORED_RIGHT_MARGIN = 125` px menandai zona di kanan garis; objek yang baru muncul langsung di zona itu (mis. masuk dari tepi frame) tidak dihitung sebagai lintasan baru yang sah.
 - Setelah ID dianggap melewati garis, status `counted` disimpan per identitas objek (bukan hanya per track ID), sehingga pembentukan ID baru di dekat garis tidak menambah hitungan.
 
+### 2.3 One-Way Conveyor Lock (ID stealing pada konveyor cepat)
+
+Pada konveyor cepat, satu `track_id` bisa berpindah ke botol baru di belakang setelah botol sebelumnya (hijau) lewat. Untuk itu setiap track menyimpan `max_x` = `centroid_x` paling kanan yang pernah dicapai.
+
+Jika ID sudah `counted` tetapi `centroid_x` turun lebih dari **35 px** dari `max_x` (atau berada di `centroid_x < line_x - 20`), ID dianggap dicuri:
+
+- status `counted` dilepas (kembali merah),
+- `max_x` dan riwayat posisi di-reset ke titik saat ini,
+- botol baru dihitung `+1` saat melintasi `line_x = 480`.
+
+Agar mekanisme ini tidak salah picu pada botol yang berhenti/bergetar tepat di garis, **guard `ONE_WAY_MIN_EXIT_PX` (max_x >= line_x + 30) Dihapus pada versi produksi** sehingga estafet ID di konveyor cepat langsung terdeteksi.
+
+**Temuan Audit Visual** (video `botol_master_155611.mp4`, konveyor cepat lancar): tanpa guard tersebut, sistem berhasil menangkap estafet ID yang dilakukan ByteTrack — satu `track_id` (mis. ID 69) dialihkan secara berurutan ke 30 botol berbeda. Pengujian `debug_count_115.py` tanpa guard menghasilkan **Crossed = 115** botol pada video 1,13 menit ini, menyahkan bahwa setiap retracking di konveyor cepat dianggap botol baru yang sah.
+
+Catatan: guard ini dihapus dalam versi produksi (`live_ryzen_onnx.py` dan `live_intel.py`) agar lancar di konveyor real-time, namun tetap memeriksa `centroid_x < max_x - 35` atau `centroid_x < line_x - 20` untuk mencegah ID stealing persilangan (crossing) di garis.
+
 ## 3. Pemilihan Format Inferensi
 
 Model yang sama (`best.pt`) diekspor ke dua format berbeda sesuai karakter CPU target:

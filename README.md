@@ -148,8 +148,12 @@ Konfigurasi default (`.env`):
 
 Endpoint:
 
-- `GET http://localhost:3001/` → status bridge
-- `GET http://localhost:3001/api/logs` → daftar log kronologis
+- `GET http://localhost:3001/` → status bridge + konfigurasi MQTT
+- `GET http://localhost:3001/api/logs` → daftar log kronologis (`?device=`, `?limit=`, `?verdict=GOOD|NOTGOOD`)
+- `GET http://localhost:3001/api/summary` → ringkasan KPI, kualitas, laju, tren per menit, dan log terbaru (`?device=`, `?minutes=`, `?limit=`)
+- `GET http://localhost:3001/api/stream` → event real-time SSE (`hello`, `update`, `status`, `reset`)
+- `GET http://localhost:3001/api/export` → unduh CSV (`?device=`, `?limit=`)
+- `POST http://localhost:3001/api/reset` → hapus riwayat (`?device=` untuk satu perangkat saja)
 
 ### 3. Dashboard (React + Vite)
 
@@ -159,7 +163,9 @@ npm install
 npm run dev
 ```
 
-Buka `http://localhost:5173`. Dashboard melakukan polling ke `http://localhost:3001/api/logs` setiap 5 detik dan menampilkan total botol, laju 60 detik terakhir, grafik total, serta 10 data terakhir.
+Buka `http://localhost:5173`. Dashboard memakai polling 5 detik ke `http://localhost:3001/api/summary` dan stream SSE `/api/stream` untuk pembaruan instan. Tampilan mencakup kartu KPI (total, IN/OUT, GOOD/NOTGOOD, yield, defect rate, laju, FPS, latensi), grafik tren per menit, rasio kualitas, riwayat deteksi dengan filter, export CSV, dan reset counter dengan konfirmasi.
+
+Base URL API dapat diganti lewat `VITE_API_URL` (default `http://localhost:3001`).
 
 ### 4. Counter 1: Simulator Sensor Proximity
 
