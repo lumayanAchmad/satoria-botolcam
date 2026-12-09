@@ -1,0 +1,11 @@
+# Runtime deteksi & pengiriman data
+openvino>=2024.0
+opencv-python>=4.8.0
+numpy>=1.24
+paho-mqtt>=1.6
+PyYAML>=6.0
+scipy>=1.10
+requests>=2.28
+
+# Opsional: hanya dibutuhkan untuk export_best.py (ekspor model Ultralytics -> OpenVINO)
+# ultralytics>=8.3
